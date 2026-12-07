@@ -312,7 +312,10 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
     }
     
     if (optionsSource.eventNames === 'cli') {
-      var foundEvents = events.filter((el:any) => options.eventNames.find((e:any) => el.name === e));
+      // event names arrive either as plain names (from -events) or as 'name      topic'
+      // (from the interactive picker above), so match on both forms
+      var foundEvents = events.filter((el:any) => options.eventNames.find((e:any) =>
+        el.name === e || (el.name + '      ' + el.topic) === e));
 
       options.eventNames = [];
       foundEvents.map((event:any) => {
@@ -421,6 +424,12 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
       published: 0
     });
   });
+
+  if (!selectedMessages.length) {
+    Logger.logError(`no events to publish in the feed '${feedName}'...`)
+    Logger.logError('exiting...')
+    process.exit(1);
+  }
 
   // fix publishConfirmation
   selectedMessages.forEach((msg:any) => {
