@@ -2,7 +2,7 @@ name: Build macOS arm64
 
 # pkg cannot build a working macOS arm64 binary on the x64 Linux runner: it
 # cannot run an arm64 Node there to compile bytecode, so it writes every file
-# empty ("Failed to make bytecode node18-arm64") and the binary cannot start.
+# empty ("Failed to make bytecode node24-arm64") and the binary cannot start.
 # Build it natively on an Apple Silicon runner instead, then sign it and prove
 # it launches.
 #
@@ -46,10 +46,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
 
-      - name: Set Node.js 20.x
+      - name: Set Node.js 24.x
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
-          node-version: 20.x
+          node-version: 24.x
 
       # On a release, stamp the tag's version (see release.yml). On a pull
       # request there is no input, so package.json's version is used.
@@ -78,7 +78,7 @@ jobs:
       - name: Package arm64 natively
         run: |
           set -o pipefail
-          yarn pkg package.json -t node18-macos-arm64 --output release/stm-macos-arm64 2>&1 | tee pkg.log
+          yarn pkg package.json -t node24-macos-arm64 --output release/stm-macos-arm64 2>&1 | tee pkg.log
           if grep -q "Failed to make bytecode" pkg.log; then
             echo "::error::pkg could not compile bytecode for arm64; the binary would be empty"
             exit 1

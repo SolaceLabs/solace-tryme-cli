@@ -39,10 +39,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
 
-      - name: Set Node.js 20.x
+      - name: Set Node.js 24.x
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
-          node-version: 20.x
+          node-version: 24.x
           registry-url: "https://registry.npmjs.org"
 
       - name: Set version
@@ -61,7 +61,7 @@ jobs:
           path: public/feedportal/public
 
       # Only the x64 targets. pkg cannot compile arm64 bytecode on this x64
-      # runner (it warns "Failed to make bytecode node18-arm64" for every file
+      # runner (it warns "Failed to make bytecode node24-arm64" for every file
       # and writes an empty binary); build-macos-arm64.yml builds arm64
       # natively instead. With a single arch, pkg leaves the arch out of the
       # file names, so restore the -x64 names the release steps expect.
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -o pipefail
           yarn pkg package.json \
-            -t node18-linux-x64,node18-macos-x64,node18-win-x64,node18-alpine-x64 \
+            -t node24-linux-x64,node24-macos-x64,node24-win-x64,node24-alpine-x64 \
             --out-path release 2>&1 | tee pkg.log
           if grep -q "Failed to make bytecode" pkg.log; then
             echo "::error::pkg could not compile bytecode for an x64 target"
