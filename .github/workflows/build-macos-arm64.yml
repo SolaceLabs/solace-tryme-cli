@@ -1,0 +1,98 @@
+name: Build macOS arm64
+
+# pkg cannot build a working macOS arm64 binary on the x64 Linux runner: it
+# cannot run an arm64 Node there to compile bytecode, so it writes every file
+# empty ("Failed to make bytecode node18-arm64") and the binary cannot start.
+# Build it natively on an Apple Silicon runner instead, then sign it and prove
+# it launches.
+#
+# Called by release.yml with the release version. Also runs on pull requests
+# that touch the release pipeline, so changes are tested on real hardware
+# before they reach a tag.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into package.json (X.Y.Z)
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-macos-arm64.yml'
+      - '.github/workflows/release.yml'
+      - 'package.json'
+      - 'yarn.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    name: Build and verify macOS arm64 binary
+    runs-on: macos-15
+    steps:
+      - name: Checkout with Submodules
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+        with:
+          submodules: true
+
+      - name: Set Node.js 20.x
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
+        with:
+          node-version: 20.x
+
+      # On a release, stamp the tag's version (see release.yml). On a pull
+      # request there is no input, so package.json's version is used.
+      - name: Set version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            npm pkg set version="$INPUT_VERSION"
+          fi
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Install Dependencies
+        run: yarn install
+
+      - name: Build
+        run: yarn run build
+
+      - name: Build feeds portal site
+        run: cd public/feedportal; npm install; npm run build; find . -mindepth 1 -maxdepth 1 ! -name 'public' -exec rm -rf {} +; cd -
+
+      - name: Package arm64 natively
+        run: |
+          yarn pkg package.json -t node18-macos-arm64 --output release/stm-macos-arm64 2>&1 | tee pkg.log
+          if grep -q "Failed to make bytecode" pkg.log; then
+            echo "::error::pkg could not compile bytecode for arm64; the binary would be empty"
+            exit 1
+          fi
+
+      - name: Ad-hoc sign the arm64 binary
+        run: |
+          codesign --force --sign - release/stm-macos-arm64
+          file release/stm-macos-arm64
+          codesign --verify --verbose release/stm-macos-arm64
+
+      - name: Run the arm64 binary
+        env:
+          EXPECTED: ${{ steps.version.outputs.version }}
+        run: |
+          OUT=$(./release/stm-macos-arm64 --version)
+          echo "$OUT"
+          case "$OUT" in
+            *"v$EXPECTED"*) ;;
+            *) echo "::error::expected version v$EXPECTED in --version output"; exit 1 ;;
+          esac
+          ./release/stm-macos-arm64 send --help > /dev/null
+          ./release/stm-macos-arm64 receive --help > /dev/null
+
+      - name: Upload signed arm64 binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stm-macos-arm64-signed
+          path: release/stm-macos-arm64
+          if-no-files-found: error

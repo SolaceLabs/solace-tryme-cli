@@ -56,41 +56,18 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  verify-macos-arm64:
-    name: Verify macOS arm64 binary on Apple Silicon
+  # The Linux build's arm64 output is unusable (see build-macos-arm64.yml);
+  # this job builds a working one natively, and the release job swaps it in.
+  build-macos-arm64:
+    name: Build macOS arm64
     needs: build
-    runs-on: macos-14
-    steps:
-      - name: Download binaries
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-binaries
-          path: release/
-
-      # pkg on Linux cannot sign macOS arm64 binaries (it only warns), and Apple
-      # Silicon kills unsigned arm64 binaries on launch. Sign ad hoc here with
-      # native codesign, then prove the binary launches on real hardware.
-      - name: Ad-hoc sign the arm64 binary
-        run: |
-          chmod +x release/stm-macos-arm64
-          codesign --force --sign - release/stm-macos-arm64
-          file release/stm-macos-arm64
-          codesign --verify --verbose release/stm-macos-arm64
-          codesign -dv release/stm-macos-arm64
-
-      - name: Run the arm64 binary
-        run: ./release/stm-macos-arm64 --version
-
-      - name: Upload signed arm64 binary
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: stm-macos-arm64-signed
-          path: release/stm-macos-arm64
-          if-no-files-found: error
+    uses: ./.github/workflows/build-macos-arm64.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
 
   release:
     name: Release
-    needs: [build, verify-macos-arm64]
+    needs: [build, build-macos-arm64]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.build.outputs.version }}
@@ -104,7 +81,7 @@ jobs:
           name: release-binaries
           path: release/
 
-      - name: Download signed arm64 binary (replaces the unsigned one)
+      - name: Download native arm64 binary (replaces the Linux-built one)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stm-macos-arm64-signed
