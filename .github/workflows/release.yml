@@ -5,27 +5,16 @@ on:
      - 'v*.*.*'  # Matches version tags like v1.0.0
 
 jobs:
-  build:
-    name: Build and Package
+  # The tag is the source of truth for the release version. The build jobs
+  # stamp it into package.json, because src/index.ts imports the version from
+  # package.json and pkg bakes it into the binaries (stm --version).
+  version:
+    name: Version from tag
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout with Submodules
-        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
-        with:
-          submodules: true
-        
-      - name: Set Node.js 20.x
-        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
-        with:
-          node-version: 20.x
-          registry-url: "https://registry.npmjs.org"
-
-      # The tag is the source of truth for the release version. Stamp it into
-      # package.json before building, because src/index.ts imports the version
-      # from package.json and pkg bakes it into the binaries (stm --version).
-      - name: Set version from tag
+      - name: Parse tag
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -33,19 +22,44 @@ jobs:
             echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z"
             exit 1
           fi
-          npm pkg set version="$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Building stm $VERSION"
+          echo "Releasing stm $VERSION"
+
+  # Built once and shared by both binary builds below.
+  build-feedportal:
+    name: Build feeds portal
+    uses: ./.github/workflows/build-feedportal.yml
+
+  build:
+    name: Build and Package
+    needs: [version, build-feedportal]
+    runs-on: ubuntu-latest
+    steps:
+      # No submodules: the portal arrives already built, below.
+      - name: Checkout
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+
+      - name: Set Node.js 20.x
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
+        with:
+          node-version: 20.x
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Set version
+        run: npm pkg set version="${{ needs.version.outputs.version }}"
 
       - name: Install Dependencies
         run: yarn install
 
       - name: Build
         run: yarn run build
-      
-      - name: Build feeds portal site
-        run: cd public/feedportal; npm install; npm run build; find . -mindepth 1 -maxdepth 1 ! -name 'public' -exec rm -rf {} +; cd -
-        
+
+      - name: Download built feeds portal
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: feedportal-site
+          path: public/feedportal/public
+
       - name: Package
         run: yarn run package
 
@@ -56,44 +70,22 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  verify-macos-arm64:
-    name: Verify macOS arm64 binary on Apple Silicon
-    needs: build
-    runs-on: macos-14
-    steps:
-      - name: Download binaries
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-binaries
-          path: release/
-
-      # pkg on Linux cannot sign macOS arm64 binaries (it only warns), and Apple
-      # Silicon kills unsigned arm64 binaries on launch. Sign ad hoc here with
-      # native codesign, then prove the binary launches on real hardware.
-      - name: Ad-hoc sign the arm64 binary
-        run: |
-          chmod +x release/stm-macos-arm64
-          codesign --force --sign - release/stm-macos-arm64
-          file release/stm-macos-arm64
-          codesign --verify --verbose release/stm-macos-arm64
-          codesign -dv release/stm-macos-arm64
-
-      - name: Run the arm64 binary
-        run: ./release/stm-macos-arm64 --version
-
-      - name: Upload signed arm64 binary
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: stm-macos-arm64-signed
-          path: release/stm-macos-arm64
-          if-no-files-found: error
+  # The Linux build's arm64 output is unusable (see build-macos-arm64.yml);
+  # this job builds a working one natively, in parallel with the Linux build,
+  # and the release job swaps it in.
+  build-macos-arm64:
+    name: Build macOS arm64
+    needs: [version, build-feedportal]
+    uses: ./.github/workflows/build-macos-arm64.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   release:
     name: Release
-    needs: [build, verify-macos-arm64]
+    needs: [version, build, build-macos-arm64]
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
@@ -104,7 +96,7 @@ jobs:
           name: release-binaries
           path: release/
 
-      - name: Download signed arm64 binary (replaces the unsigned one)
+      - name: Download native arm64 binary (replaces the Linux-built one)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stm-macos-arm64-signed
@@ -173,10 +165,10 @@ jobs:
   # needs SollyBot's ruleset bypass.
   sync-version:
     name: Sync package.json version to main
-    needs: [build, release]
+    needs: [version, release]
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout main
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3

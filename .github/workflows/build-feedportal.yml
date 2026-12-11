@@ -1,0 +1,52 @@
+name: Build feeds portal
+
+# Builds the feeds portal (the public/feedportal submodule, a Gatsby site) once
+# and uploads only its built output, public/feedportal/public, which is all
+# stm serves (src/lib/feed-portal.ts). The binary builds download it instead
+# of each installing and building the portal themselves, and never see the
+# portal's sources or node_modules, so nothing has to be deleted before pkg
+# bundles public/**.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-feedportal:
+    name: Build feeds portal site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with Submodules
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+        with:
+          submodules: true
+
+      - name: Set Node.js 20.x
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
+        with:
+          node-version: 20.x
+          cache: npm
+          cache-dependency-path: public/feedportal/package-lock.json
+
+      # npm ci installs exactly what the lockfile pins. Install scripts are off
+      # for all 1,500+ packages; only sharp, which Gatsby's image plugin needs,
+      # gets its install script run to fetch its native binary.
+      - name: Install portal dependencies
+        working-directory: public/feedportal
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm rebuild sharp
+
+      - name: Build portal
+        working-directory: public/feedportal
+        env:
+          GATSBY_TELEMETRY_DISABLED: 1
+        run: npm run build
+
+      - name: Upload built portal
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: feedportal-site
+          path: public/feedportal/public
+          if-no-files-found: error
