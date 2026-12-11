@@ -16,6 +16,25 @@ const selectedMessages: any[] = [];
 const eventFeedTimers: any[] = [];
 const publishStats:any = {};
 
+// The event pickers and the publish list identify an event by its name and
+// topic joined into one string. Build and read that string only through these
+// helpers, so every step agrees on its format.
+const EVENT_KEY_SEPARATOR = '      ';
+const eventKey = (name: string, topic: string): string => `${name}${EVENT_KEY_SEPARATOR}${topic}`;
+const parseEventKey = (key: string): { name: string, topic: string } => {
+  const [name, topic] = key.split(EVENT_KEY_SEPARATOR);
+  return { name, topic };
+};
+
+// Exit when the user submits an event picker with nothing selected.
+const exitIfNoEventsPicked = (picked: any[]) => {
+  if (!picked.length) {
+    Logger.logError('no events selected...')
+    Logger.logError('exiting...')
+    process.exit(1);
+  }
+};
+
 const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) => {
   const { helpExamples, quiet } = options
   var feedName: string = '';
@@ -38,7 +57,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
 
     var events = getFeedEvents(options.feedName);
     if (events.length === 0) {
-      Logger.logDetailedError(`No events found in the feed`, feedName);
+      Logger.logDetailedError(`No events found in the feed`, options.feedName);
       Logger.error('exiting...')
       process.exit(1)
     }
@@ -106,7 +125,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
         return {
           message: chalkBoldWhite(event.name) + ' - ' + chalkItalic(colorizeTopic(event.topic)),
           // name: event.name,
-          name: event.name + '      ' + event.topic
+          name: eventKey(event.name, event.topic)
         }
       })
 
@@ -114,7 +133,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
         const { MultiSelect } = require('enquirer');
         const pPickEvent = new MultiSelect({
           name: 'localEvent',
-          message: `Pick one or more event events \n${chalkBoldLabel('Hint')}: Shortcut keys for navigation and selection\n` +
+          message: `Pick one or more events \n${chalkBoldLabel('Hint')}: Shortcut keys for navigation and selection\n` +
           `    ${chalkBoldLabel('↑↓')} keys to ${chalkBoldVariable('move')}\n` +
           `    ${chalkBoldLabel('<space>')} to ${chalkBoldVariable('select')}\n` +
           `    ${chalkBoldLabel('a')} to ${chalkBoldVariable('toggle choices to be enabled or disabled')}\n` +
@@ -132,6 +151,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
             process.exit(1);
           });
         
+        exitIfNoEventsPicked(eventChoices);
         options.eventNames = eventChoices;
         optionsSource.eventNames = 'cli';
       } else if (optionsSource.eventNames === 'cli') {
@@ -274,12 +294,12 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
         eventName: event.name,
         eventTopic: event.topic,
         // name: event.name,
-        name: event.name + '      ' + event.topic
+        name: eventKey(event.name, event.topic)
       }
     })
     const pPickEvent = new MultiSelect({
       name: 'localEvent',
-      message: `Pick one or more event events \n${chalkBoldLabel('Hint')}: Shortcut keys for navigation and selection\n` +
+      message: `Pick one or more events \n${chalkBoldLabel('Hint')}: Shortcut keys for navigation and selection\n` +
       `    ${chalkBoldLabel('↑↓')} keys to ${chalkBoldVariable('move')}\n` +
       `    ${chalkBoldLabel('<space>')} to ${chalkBoldVariable('select')}\n` +
       `    ${chalkBoldLabel('a')} to ${chalkBoldVariable('toggle choices to be enabled or disabled')}\n` +
@@ -297,6 +317,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
         process.exit(1);
       });
     
+    exitIfNoEventsPicked(eventChoices);
     options.eventNames = eventChoices;
     optionsSource.eventNames = 'cli';
   } else if (!options.lint) {
@@ -312,15 +333,18 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
     }
     
     if (optionsSource.eventNames === 'cli') {
-      var foundEvents = events.filter((el:any) => options.eventNames.find((e:any) => el.name === e));
+      // event names arrive either as plain names (from -events) or as event keys
+      // (from the interactive picker above), so match on both forms
+      var foundEvents = events.filter((el:any) => options.eventNames.find((e:any) =>
+        el.name === e || eventKey(el.name, el.topic) === e));
 
       options.eventNames = [];
       foundEvents.map((event:any) => {
-        options.eventNames.push(event.name + '      ' + event.topic);
+        options.eventNames.push(eventKey(event.name, event.topic));
       })
       optionsSource.eventNames = 'cli';      
     } else {
-      options.eventNames = events.map((event:any) => event.name + '      ' + event.topic);
+      options.eventNames = events.map((event:any) => eventKey(event.name, event.topic));
       optionsSource.eventNames = 'cli';      
     }
   }
@@ -379,8 +403,7 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
   options.readyForExit = options.eventNames.length;
   options.eventNames.forEach((eventName:any) => {
     var feedRule:any = undefined;
-    var name = eventName.split('      ')[0];
-    var topic = eventName.split('      ')[1];
+    var { name, topic } = parseEventKey(eventName);
     feed.forEach((rule:any) => {
       if (rule.messageName === name && rule.topic === topic) {
         feedRule = rule;
@@ -421,6 +444,14 @@ const feedRun = async (options: ManageFeedPublishOptions, optionsSource: any) =>
       published: 0
     });
   });
+
+  // Every chosen event was skipped above for lacking a feed rule. Without this,
+  // the completion check below would count zero pending events as success.
+  if (!selectedMessages.length) {
+    Logger.logError(`none of the selected events has a feed rule in the feed '${feedName}'...`)
+    Logger.logError('exiting...')
+    process.exit(1);
+  }
 
   // fix publishConfirmation
   selectedMessages.forEach((msg:any) => {
