@@ -23,7 +23,7 @@
     "dev": "tsc -w",
     "lint": "npx eslint .",
     "index": "ts-node bin/index.js",
-    "package": "pkg package.json",
+    "package": "pkg package.json --options no-deprecation",
     "publish": "yarn audit && npm run build && npm publish --access public"
   },
   "main": "./dist/src/index.js",

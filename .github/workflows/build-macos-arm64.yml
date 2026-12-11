@@ -78,7 +78,7 @@ jobs:
       - name: Package arm64 natively
         run: |
           set -o pipefail
-          yarn pkg package.json -t node24-macos-arm64 --output release/stm-macos-arm64 2>&1 | tee pkg.log
+          yarn pkg package.json -t node24-macos-arm64 --options no-deprecation --output release/stm-macos-arm64 2>&1 | tee pkg.log
           if grep -q "Failed to make bytecode" pkg.log; then
             echo "::error::pkg could not compile bytecode for arm64; the binary would be empty"
             exit 1
@@ -102,6 +102,14 @@ jobs:
           esac
           ./release/stm-macos-arm64 send --help > /dev/null
           ./release/stm-macos-arm64 receive --help > /dev/null
+          # Node 24 warns that the built-in punycode module is deprecated
+          # (DEP0040) when an old dependency loads it, which happens on a first
+          # run with no ~/.stm. The binary is packaged with
+          # --options no-deprecation; make sure that still holds.
+          if STM_HOME="$RUNNER_TEMP/stm-fresh-home" ./release/stm-macos-arm64 --version 2>&1 | grep -q "DeprecationWarning"; then
+            echo "::error::the binary prints a Node deprecation warning on a first run"
+            exit 1
+          fi
 
       - name: Upload signed arm64 binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

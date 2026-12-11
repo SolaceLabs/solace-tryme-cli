@@ -70,6 +70,7 @@ jobs:
           set -o pipefail
           yarn pkg package.json \
             -t node24-linux-x64,node24-macos-x64,node24-win-x64,node24-alpine-x64 \
+            --options no-deprecation \
             --out-path release 2>&1 | tee pkg.log
           if grep -q "Failed to make bytecode" pkg.log; then
             echo "::error::pkg could not compile bytecode for an x64 target"
