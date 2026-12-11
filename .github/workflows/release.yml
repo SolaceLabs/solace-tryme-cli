@@ -60,8 +60,26 @@ jobs:
           name: feedportal-site
           path: public/feedportal/public
 
+      # Only the x64 targets. pkg cannot compile arm64 bytecode on this x64
+      # runner (it warns "Failed to make bytecode node18-arm64" for every file
+      # and writes an empty binary); build-macos-arm64.yml builds arm64
+      # natively instead. With a single arch, pkg leaves the arch out of the
+      # file names, so restore the -x64 names the release steps expect.
       - name: Package
-        run: yarn run package
+        run: |
+          set -o pipefail
+          yarn pkg package.json \
+            -t node18-linux-x64,node18-macos-x64,node18-win-x64,node18-alpine-x64 \
+            --out-path release 2>&1 | tee pkg.log
+          if grep -q "Failed to make bytecode" pkg.log; then
+            echo "::error::pkg could not compile bytecode for an x64 target"
+            exit 1
+          fi
+          mv release/stm-linux   release/stm-linux-x64
+          mv release/stm-alpine  release/stm-alpine-x64
+          mv release/stm-macos   release/stm-macos-x64
+          mv release/stm-win.exe release/stm-win-x64.exe
+          ls -l release
 
       - name: Upload binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -70,9 +88,8 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  # The Linux build's arm64 output is unusable (see build-macos-arm64.yml);
-  # this job builds a working one natively, in parallel with the Linux build,
-  # and the release job swaps it in.
+  # The macOS arm64 binary is built natively on Apple Silicon, in parallel
+  # with the Linux build; the release job adds it to the other four.
   build-macos-arm64:
     name: Build macOS arm64
     needs: [version, build-feedportal]
@@ -96,7 +113,7 @@ jobs:
           name: release-binaries
           path: release/
 
-      - name: Download native arm64 binary (replaces the Linux-built one)
+      - name: Download native arm64 binary
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: stm-macos-arm64-signed
