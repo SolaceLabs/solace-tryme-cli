@@ -507,7 +507,7 @@ Contributions are encouraged! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for
 
 Recommended version for Node environment:
 
-- v18.\*.\*
+- v24.\*.\* (the release binaries embed Node.js 24)
 
 ``` shell
 # Clone
