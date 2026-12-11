@@ -5,69 +5,157 @@ on:
      - 'v*.*.*'  # Matches version tags like v1.0.0
 
 jobs:
-  release:
-    name: Build and Release
+  # The tag is the source of truth for the release version. The build jobs
+  # stamp it into package.json, because src/index.ts imports the version from
+  # package.json and pkg bakes it into the binaries (stm --version).
+  version:
+    name: Version from tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Parse tag
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Releasing stm $VERSION"
+
+  # Built once and shared by both binary builds below.
+  build-feedportal:
+    name: Build feeds portal
+    uses: ./.github/workflows/build-feedportal.yml
+
+  build:
+    name: Build and Package
+    needs: [version, build-feedportal]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout with Submodules
+      # No submodules: the portal arrives already built, below.
+      - name: Checkout
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
-        with:
-          submodules: true
-        
+
       - name: Set Node.js 20.x
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
           node-version: 20.x
           registry-url: "https://registry.npmjs.org"
 
+      - name: Set version
+        run: npm pkg set version="${{ needs.version.outputs.version }}"
+
       - name: Install Dependencies
         run: yarn install
 
       - name: Build
         run: yarn run build
-      
-      - name: Build feeds portal site
-        run: cd public/feedportal; npm install; npm run build; find . -mindepth 1 -maxdepth 1 ! -name 'public' -exec rm -rf {} +; cd -
-        
-      - name: Package
-        run: yarn run package
 
-      - name: get-npm-version
-        id: package-version
-        uses: martinbeentjes/npm-get-version-action@3cf273023a0dda27efcd3164bdfb51908dd46a5b # v1.3.1
+      - name: Download built feeds portal
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: feedportal-site
+          path: public/feedportal/public
+
+      # Only the x64 targets. pkg cannot compile arm64 bytecode on this x64
+      # runner (it warns "Failed to make bytecode node18-arm64" for every file
+      # and writes an empty binary); build-macos-arm64.yml builds arm64
+      # natively instead. With a single arch, pkg leaves the arch out of the
+      # file names, so restore the -x64 names the release steps expect.
+      - name: Package
+        run: |
+          set -o pipefail
+          yarn pkg package.json \
+            -t node18-linux-x64,node18-macos-x64,node18-win-x64,node18-alpine-x64 \
+            --out-path release 2>&1 | tee pkg.log
+          if grep -q "Failed to make bytecode" pkg.log; then
+            echo "::error::pkg could not compile bytecode for an x64 target"
+            exit 1
+          fi
+          mv release/stm-linux   release/stm-linux-x64
+          mv release/stm-alpine  release/stm-alpine-x64
+          mv release/stm-macos   release/stm-macos-x64
+          mv release/stm-win.exe release/stm-win-x64.exe
+          ls -l release
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-binaries
+          path: release/
+          if-no-files-found: error
+
+  # The macOS arm64 binary is built natively on Apple Silicon, in parallel
+  # with the Linux build; the release job adds it to the other four.
+  build-macos-arm64:
+    name: Build macOS arm64
+    needs: [version, build-feedportal]
+    uses: ./.github/workflows/build-macos-arm64.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  release:
+    name: Release
+    needs: [version, build, build-macos-arm64]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-binaries
+          path: release/
+
+      - name: Download native arm64 binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stm-macos-arm64-signed
+          path: release/
+
+      - name: Restore executable bits
+        run: chmod +x release/stm-*
 
       - name: Prepare stm archives for different targets
         run: |
           cd release
-          zip -qq -r stm-macos-v${{ steps.package-version.outputs.current-version}}.zip . -i stm-macos
-          zip -qq -r stm-linux-v${{ steps.package-version.outputs.current-version}}.zip . -i stm-linux
-          zip -qq -r stm-alpine-v${{ steps.package-version.outputs.current-version}}.zip . -i stm-alpine
-          zip -qq -r stm-win-v${{ steps.package-version.outputs.current-version}}.zip . -i stm-win.exe
+          zip -qq -r stm-macos-x64-v${{ env.VERSION }}.zip . -i stm-macos-x64
+          zip -qq -r stm-macos-arm64-v${{ env.VERSION }}.zip . -i stm-macos-arm64
+          zip -qq -r stm-linux-v${{ env.VERSION }}.zip . -i stm-linux-x64
+          zip -qq -r stm-alpine-v${{ env.VERSION }}.zip . -i stm-alpine-x64
+          zip -qq -r stm-win-v${{ env.VERSION }}.zip . -i stm-win-x64.exe
           cd ..
-      
+
       - name: Publish artifacts to github
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           files: |
-            release/stm-macos-v${{ steps.package-version.outputs.current-version}}.zip
-            release/stm-linux-v${{ steps.package-version.outputs.current-version}}.zip
-            release/stm-alpine-v${{ steps.package-version.outputs.current-version}}.zip
-            release/stm-win-v${{ steps.package-version.outputs.current-version}}.zip
+            release/stm-macos-x64-v${{ env.VERSION }}.zip
+            release/stm-macos-arm64-v${{ env.VERSION }}.zip
+            release/stm-linux-v${{ env.VERSION }}.zip
+            release/stm-alpine-v${{ env.VERSION }}.zip
+            release/stm-win-v${{ env.VERSION }}.zip
 
       - name: Update Homebrew 
-        run: ./scripts/update_homebrew.sh ${{ steps.package-version.outputs.current-version}}
+        run: ./scripts/update_homebrew.sh ${{ env.VERSION }}
         env:
           GITHUB_TOKEN: ${{ secrets.SOLLYBOT_GITHUB_PAT }}
 
       - name: Generate .deb package
         run: |
-          mkdir -p stm-linux_${{ steps.package-version.outputs.current-version}}_amd64
-          cd stm-linux_${{ steps.package-version.outputs.current-version}}_amd64
+          mkdir -p stm-linux_${{ env.VERSION }}_amd64
+          cd stm-linux_${{ env.VERSION }}_amd64
           mkdir -p usr/bin
-          cp ../release/stm-linux usr/bin/stm
+          cp ../release/stm-linux-x64 usr/bin/stm
           mkdir -p DEBIAN
           echo "Package: stm
-          Version: ${{ steps.package-version.outputs.current-version}}
+          Version: ${{ env.VERSION }}
           Maintainer: SolaceCommunity <community@solace.dev>
           Depends: libc6
           Section: utils
@@ -76,11 +164,11 @@ jobs:
           Description: This is a command line tool to help you get started with Solace PubSub+ Event Broker" \
           > DEBIAN/control
           cd ../
-          dpkg --build ./stm-linux_${{ steps.package-version.outputs.current-version}}_amd64
-          dpkg --info stm-linux_${{ steps.package-version.outputs.current-version}}_amd64.deb
+          dpkg --build ./stm-linux_${{ env.VERSION }}_amd64
+          dpkg --info stm-linux_${{ env.VERSION }}_amd64.deb
 
       - name: Update APT Repository
-        run: ./scripts/update_apt.sh ${{ steps.package-version.outputs.current-version}}
+        run: ./scripts/update_apt.sh ${{ env.VERSION }}
         env:
           GITHUB_TOKEN: ${{ secrets.SOLLYBOT_GITHUB_PAT }}
 
@@ -88,3 +176,38 @@ jobs:
       #   run: ./scripts/update_chocolatey.sh
 
 
+  # Keep package.json on main in step with the latest release. Runs only after
+  # the release job succeeds, and never moves the version backwards (a tag cut
+  # from an older commit, e.g. a hotfix, leaves main alone). Pushing to main
+  # needs SollyBot's ruleset bypass.
+  sync-version:
+    name: Sync package.json version to main
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+        with:
+          ref: main
+          token: ${{ secrets.SOLLYBOT_GITHUB_PAT }}
+
+      - name: Commit version bump
+        run: |
+          CURRENT=$(node -p "require('./package.json').version")
+          if [ "$CURRENT" = "$VERSION" ]; then
+            echo "package.json on main is already $VERSION"
+            exit 0
+          fi
+          HIGHEST=$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)
+          if [ "$HIGHEST" != "$VERSION" ]; then
+            echo "main is at $CURRENT, newer than released $VERSION; leaving it alone"
+            exit 0
+          fi
+          npm pkg set version="$VERSION"
+          git config user.email "community@solace.com"
+          git config user.name "SollyBot"
+          git commit -am "chore: bump version to $VERSION"
+          git pull --rebase origin main
+          git push origin HEAD:main
