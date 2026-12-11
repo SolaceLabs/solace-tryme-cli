@@ -20,6 +20,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-macos-arm64.yml'
+      - '.github/workflows/build-feedportal.yml'
       - '.github/workflows/release.yml'
       - 'package.json'
       - 'yarn.lock'
@@ -28,14 +29,22 @@ permissions:
   contents: read
 
 jobs:
+  # In a release, release.yml has already built the portal in this run. On a
+  # pull request nothing has, so build it here.
+  build-feedportal:
+    name: Build feeds portal
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/build-feedportal.yml
+
   build-macos-arm64:
     name: Build and verify macOS arm64 binary
+    needs: build-feedportal
+    if: ${{ !cancelled() && (needs.build-feedportal.result == 'success' || needs.build-feedportal.result == 'skipped') }}
     runs-on: macos-15
     steps:
-      - name: Checkout with Submodules
+      # No submodules: the portal arrives already built, below.
+      - name: Checkout
         uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
-        with:
-          submodules: true
 
       - name: Set Node.js 20.x
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
@@ -60,11 +69,15 @@ jobs:
       - name: Build
         run: yarn run build
 
-      - name: Build feeds portal site
-        run: cd public/feedportal; npm install; npm run build; find . -mindepth 1 -maxdepth 1 ! -name 'public' -exec rm -rf {} +; cd -
+      - name: Download built feeds portal
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: feedportal-site
+          path: public/feedportal/public
 
       - name: Package arm64 natively
         run: |
+          set -o pipefail
           yarn pkg package.json -t node18-macos-arm64 --output release/stm-macos-arm64 2>&1 | tee pkg.log
           if grep -q "Failed to make bytecode" pkg.log; then
             echo "::error::pkg could not compile bytecode for arm64; the binary would be empty"
